@@ -1,9 +1,16 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+  type User,
+} from "firebase/auth";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import { firebaseAuth } from "@/lib/firebase-client";
 import "highlight.js/styles/github-dark.css";
 
 type ToolCall = {
@@ -23,6 +30,8 @@ const initialMessages: Message[] = [
       "Hello! I’m your coding assistant. Ask me about debugging, architecture, or next steps for this project.",
   },
 ];
+const isAlumniQuestion =
+  /\b(alumnihub|alumni|batch|event|graduat|department|company|placement|college|profile|users?|students?|faculty|members|people)\b/i;
 
 export default function Home() {
   const [messages, setMessages] = useState<Message[]>(initialMessages);
@@ -32,11 +41,59 @@ export default function Home() {
   const [statusMessage, setStatusMessage] = useState(
     "Make sure Ollama is running locally and that the model is installed to enable live responses.",
   );
+  const [user, setUser] = useState<User | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authReady, setAuthReady] = useState(!firebaseAuth);
+
+  useEffect(() => {
+    if (!firebaseAuth) {
+      return;
+    }
+    return onAuthStateChanged(firebaseAuth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+  }, []);
+
+  async function handleSignIn(event: FormEvent) {
+    event.preventDefault();
+    if (!firebaseAuth) {
+      setStatusMessage("Firebase client configuration is missing.");
+      return;
+    }
+    try {
+      await signInWithEmailAndPassword(firebaseAuth, email, password);
+      setPassword("");
+      setStatusMessage("Signed in with AlumniHub.");
+    } catch (error) {
+      setStatusMessage(
+        error instanceof Error ? error.message : "AlumniHub sign-in failed.",
+      );
+    }
+  }
+
+  async function handleSignOut() {
+    if (firebaseAuth) {
+      try {
+        await signOut(firebaseAuth);
+        setStatusMessage("Signed out.");
+      } catch (error) {
+        setStatusMessage(
+          error instanceof Error ? error.message : "AlumniHub sign-out failed.",
+        );
+      }
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
 
     if (!input.trim() || isLoading) {
+      return;
+    }
+    if (isAlumniQuestion.test(input) && !user) {
+      setStatusMessage("Sign in with your AlumniHub account to ask about its data.");
       return;
     }
 
@@ -51,9 +108,13 @@ export default function Home() {
     setIsLoading(true);
 
     try {
+      const idToken = user ? await user.getIdToken() : undefined;
       const response = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
         body: JSON.stringify({ messages: nextMessages, toolCalls }),
       });
 
@@ -99,6 +160,51 @@ export default function Home() {
           <p className="max-w-xl text-sm text-slate-400">
             Chat with an LLM, keep history, and render rich markdown with syntax highlighting.
           </p>
+          {user ? (
+            <div className="flex items-center gap-3 text-sm text-slate-300">
+              <span>{user.email}</span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="rounded-lg border border-slate-700 px-3 py-2 hover:border-cyan-400"
+              >
+                Sign out
+              </button>
+            </div>
+          ) : firebaseAuth ? (
+            <form onSubmit={handleSignIn} className="flex flex-wrap gap-2">
+              <input
+                aria-label="AlumniHub email"
+                type="email"
+                autoComplete="username"
+                value={email}
+                onChange={(event) => setEmail(event.target.value)}
+                placeholder="AlumniHub email"
+                required
+                className="min-w-36 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              <input
+                aria-label="AlumniHub password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="Password"
+                required
+                className="min-w-28 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-cyan-500 px-3 py-2 text-sm font-semibold text-slate-950"
+              >
+                Sign in
+              </button>
+            </form>
+          ) : authReady ? (
+            <p className="text-sm text-amber-300">Firebase client config is missing.</p>
+          ) : (
+            <p className="text-sm text-slate-400">Loading sign-in…</p>
+          )}
         </header>
 
         <main className="flex-1 overflow-hidden rounded-3xl border border-slate-800 bg-slate-900/80 shadow-2xl shadow-black/20">
